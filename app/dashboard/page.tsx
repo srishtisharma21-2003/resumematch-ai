@@ -2,8 +2,6 @@
 
 import * as React from "react";
 import { MatchScoreCard } from "@/components/match-score-card";
-import { KeywordSuggestions } from "@/components/keyword-suggestions";
-import { RecentJobsCard } from "@/components/recent-jobs-card";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -19,16 +17,17 @@ import {
   TrendingUp, 
   Plus, 
   Search, 
-  Filter,
-  Calendar,
+  Calendar, 
   Building,
   MapPin,
   DollarSign,
   Trash2,
-  Edit,
   CheckCircle,
   Clock,
-  AlertCircle
+  AlertCircle,
+  ExternalLink,
+  X,
+  Loader2
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -45,6 +44,7 @@ interface JobApplication {
   matchScore?: number;
   notes?: string;
   resumeUsed?: string;
+  jobUrl: string;
 }
 
 interface ResumeAnalysis {
@@ -60,56 +60,54 @@ interface ResumeAnalysis {
   summary: string;
 }
 
-interface JobSearch {
-  id: string;
-  query: string;
-  location: string;
-  timestamp: string;
-  results: any[];
-}
-
-// Mock job search API (simulating real job search)
-const mockJobSearch = async (query: string, location: string) => {
-  // Simulate API delay
-  await new Promise(resolve => setTimeout(resolve, 800));
-  
-  const mockJobs = [
-    {
-      id: Math.random().toString(),
-      title: `Senior ${query} Developer`,
-      company: "TechCorp Inc.",
-      location: location || "Remote",
-      salary: "$140k - $170k",
-      matchScore: Math.floor(Math.random() * 30) + 65,
-      platform: "linkedin" as const,
-      postedAt: "2 hours ago",
-      description: `We are looking for a Senior ${query} Developer to join our team...`
-    },
-    {
-      id: Math.random().toString(),
-      title: `${query} Engineer`,
-      company: "StartupXYZ",
-      location: location || "San Francisco, CA",
-      salary: "$120k - $150k",
-      matchScore: Math.floor(Math.random() * 30) + 60,
-      platform: "wellfound" as const,
-      postedAt: "1 day ago",
-      description: `Join our growing team as a ${query} Engineer...`
-    },
-    {
-      id: Math.random().toString(),
-      title: `Full Stack ${query} Developer`,
-      company: "Digital Solutions",
-      location: location || "New York, NY",
-      salary: "$130k - $160k",
-      matchScore: Math.floor(Math.random() * 30) + 55,
-      platform: "naukri" as const,
-      postedAt: "3 days ago",
-      description: `Looking for a Full Stack Developer with ${query} experience...`
-    }
-  ];
-  
-  return mockJobs;
+// Application Confirmation Dialog
+const ApplicationConfirmationDialog = ({ 
+  isOpen, 
+  onClose, 
+  onConfirm,
+  jobTitle,
+  companyName 
+}: { 
+  isOpen: boolean; 
+  onClose: () => void; 
+  onConfirm: (hasApplied: boolean) => void;
+  jobTitle: string;
+  companyName: string;
+}) => {
+  return (
+    <Dialog open={isOpen} onOpenChange={onClose}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Have you applied for this job?</DialogTitle>
+        </DialogHeader>
+        <div className="space-y-4">
+          <p className="text-muted-foreground">
+            For <strong>{jobTitle}</strong> at <strong>{companyName}</strong>
+          </p>
+          <div className="flex gap-4">
+            <Button
+              variant="outline"
+              onClick={() => onConfirm(false)}
+              className="flex-1"
+            >
+              <X className="h-4 w-4 mr-2" />
+              No, Skip
+            </Button>
+            <Button
+              onClick={() => onConfirm(true)}
+              className="flex-1"
+            >
+              <CheckCircle className="h-4 w-4 mr-2" />
+              Yes, I Applied
+            </Button>
+          </div>
+          <p className="text-xs text-muted-foreground text-center">
+            Marking "Yes" will add this job to your dashboard for tracking.
+          </p>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
 };
 
 export default function DashboardPage() {
@@ -124,21 +122,25 @@ export default function DashboardPage() {
   const [resumes, setResumes] = React.useState<ResumeAnalysis[]>([]);
   const [applications, setApplications] = React.useState<JobApplication[]>([]);
   const [latestAnalysis, setLatestAnalysis] = React.useState<ResumeAnalysis | null>(null);
-  const [searchQuery, setSearchQuery] = React.useState("");
-  const [searchLocation, setSearchLocation] = React.useState("");
-  const [searchResults, setSearchResults] = React.useState<any[]>([]);
-  const [isSearching, setIsSearching] = React.useState(false);
-  const [selectedJob, setSelectedJob] = React.useState<any>(null);
+  const [isUploading, setIsUploading] = React.useState(false);
+  const [activeTab, setActiveTab] = React.useState("overview");
+  
+  // Confirmation dialog state
+  const [isConfirmationOpen, setIsConfirmationOpen] = React.useState(false);
+  const [pendingJob, setPendingJob] = React.useState<{
+    title: string;
+    company: string;
+    location: string;
+    url: string;
+    matchScore?: number;
+  } | null>(null);
   const [isApplyDialogOpen, setIsApplyDialogOpen] = React.useState(false);
   const [applicationNotes, setApplicationNotes] = React.useState("");
-  const [activeTab, setActiveTab] = React.useState("overview");
-  const [searchHistory, setSearchHistory] = React.useState<JobSearch[]>([]);
 
   // Load data from localStorage on mount
   React.useEffect(() => {
     const savedResumes = localStorage.getItem("userResumes");
     const savedApplications = localStorage.getItem("jobApplications");
-    const savedSearchHistory = localStorage.getItem("jobSearchHistory");
     const savedUserName = localStorage.getItem("userName");
     
     if (savedResumes) {
@@ -153,10 +155,6 @@ export default function DashboardPage() {
       const parsedApps = JSON.parse(savedApplications);
       setApplications(parsedApps);
       updateStats(parsedResumes ? JSON.parse(savedResumes) : [], parsedApps);
-    }
-    
-    if (savedSearchHistory) {
-      setSearchHistory(JSON.parse(savedSearchHistory));
     }
     
     if (savedUserName) {
@@ -192,17 +190,22 @@ export default function DashboardPage() {
 
   // Handle resume upload and analysis
   const handleResumeUpload = async (file: File) => {
-    // Simulate resume analysis
+    setIsUploading(true);
+    
+    // Simulate API delay
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    
     const mockAnalysis: ResumeAnalysis = {
       id: Date.now().toString(),
       fileName: file.name,
       uploadedAt: new Date().toISOString(),
       matchScore: Math.floor(Math.random() * 30) + 65,
       keywords: {
-        present: ["React", "JavaScript", "TypeScript", "Node.js"],
+        present: ["React", "JavaScript", "TypeScript", "Node.js", "Next.js"],
         missing: [
-          { text: "GraphQL", priority: "high", reason: "Frequently mentioned in job descriptions" },
-          { text: "Docker", priority: "medium", reason: "Required for deployment" }
+          { text: "GraphQL", priority: "high", reason: "Appears in 70% of job descriptions" },
+          { text: "Docker", priority: "medium", reason: "Required for deployment roles" },
+          { text: "AWS", priority: "high", reason: "Top requested cloud platform" }
         ]
       },
       categories: [
@@ -211,66 +214,66 @@ export default function DashboardPage() {
         { name: "Education", score: 90, maxScore: 100 },
         { name: "Soft Skills", score: 70, maxScore: 100 }
       ],
-      summary: "Your resume shows strong technical skills. Consider adding more specific metrics to your achievements."
+      summary: "Your resume shows strong frontend development skills. Consider adding cloud computing experience and GraphQL to increase match scores by 15-20%."
     };
     
     const newResumes = [...resumes, mockAnalysis];
     saveData(newResumes, applications);
     setLatestAnalysis(mockAnalysis);
+    setIsUploading(false);
     return mockAnalysis;
   };
 
-  // Handle job search
-  const handleSearch = async () => {
-    if (!searchQuery.trim()) return;
-    
-    setIsSearching(true);
-    try {
-      const results = await mockJobSearch(searchQuery, searchLocation);
-      setSearchResults(results);
-      
-      // Save search history
-      const newSearch: JobSearch = {
-        id: Date.now().toString(),
-        query: searchQuery,
-        location: searchLocation,
-        timestamp: new Date().toISOString(),
-        results: results
-      };
-      const updatedHistory = [newSearch, ...searchHistory].slice(0, 10);
-      setSearchHistory(updatedHistory);
-      localStorage.setItem("jobSearchHistory", JSON.stringify(updatedHistory));
-      
-    } catch (error) {
-      console.error("Search failed:", error);
-    } finally {
-      setIsSearching(false);
-    }
+  // Handle external job application
+  const handleExternalApply = (job: {
+    title: string;
+    company: string;
+    location: string;
+    url: string;
+    matchScore?: number;
+  }) => {
+    setPendingJob(job);
+    // Open external job link in new tab
+    window.open(job.url, '_blank');
+    // Show confirmation dialog after returning
+    setTimeout(() => {
+      setIsConfirmationOpen(true);
+    }, 100);
   };
 
-  // Handle job application
-  const handleApplyJob = () => {
-    if (!selectedJob) return;
+  // Handle application confirmation
+  const handleConfirmation = (hasApplied: boolean) => {
+    if (hasApplied && pendingJob) {
+      // Open the apply dialog to collect notes
+      setIsApplyDialogOpen(true);
+    }
+    setIsConfirmationOpen(false);
+  };
+
+  // Handle job application submission
+  const handleSubmitApplication = () => {
+    if (!pendingJob) return;
     
     const newApplication: JobApplication = {
       id: Date.now().toString(),
-      title: selectedJob.title,
-      company: selectedJob.company,
-      location: selectedJob.location,
-      salary: selectedJob.salary,
-      jobDescription: selectedJob.description,
+      title: pendingJob.title,
+      company: pendingJob.company,
+      location: pendingJob.location,
+      jobDescription: "Applied via external job portal",
       appliedDate: new Date().toISOString(),
       status: "applied",
-      matchScore: selectedJob.matchScore,
+      matchScore: pendingJob.matchScore,
       notes: applicationNotes,
-      resumeUsed: latestAnalysis?.fileName
+      resumeUsed: latestAnalysis?.fileName,
+      jobUrl: pendingJob.url
     };
     
     const newApplications = [newApplication, ...applications];
     saveData(resumes, newApplications);
+    
     setIsApplyDialogOpen(false);
     setApplicationNotes("");
-    setSelectedJob(null);
+    setPendingJob(null);
   };
 
   // Update application status
@@ -287,7 +290,7 @@ export default function DashboardPage() {
     saveData(resumes, updatedApplications);
   };
 
-  // Get status color and icon
+  // Get status details
   const getStatusDetails = (status: string) => {
     switch(status) {
       case "applied":
@@ -349,21 +352,53 @@ export default function DashboardPage() {
     },
   ];
 
+  // Mock job recommendations (you can replace with real API)
+  const recommendedJobs = [
+    {
+      title: "Senior Frontend Developer",
+      company: "TechCorp Inc.",
+      location: "Remote",
+      salary: "$140k - $170k",
+      matchScore: 92,
+      url: "https://linkedin.com/jobs/view/1",
+    },
+    {
+      title: "Full Stack Engineer",
+      company: "StartupXYZ",
+      location: "San Francisco, CA",
+      salary: "$120k - $150k",
+      matchScore: 85,
+      url: "https://wellfound.com/jobs/2",
+    },
+    {
+      title: "React Native Developer",
+      company: "Mobile First Inc",
+      location: "New York, NY",
+      salary: "$130k - $160k",
+      matchScore: 78,
+      url: "https://naukri.com/jobs/3",
+    }
+  ];
+
   return (
     <div className="space-y-8">
-      {/* Header with Resume Upload */}
-      <div className="flex justify-between items-start">
+      {/* Header */}
+      <div className="flex justify-between items-start flex-wrap gap-4">
         <div>
-          <h1 className="text-3xl font-bold mb-2">Welcome back, {userName}!</h1>
+          <h1 className="text-3xl font-bold mb-2">Welcome back, {userName}! 👋</h1>
           <p className="text-muted-foreground">
-            Here's an overview of your resume performance and job matches.
+            Track your job applications and optimize your resume for better matches.
           </p>
         </div>
         <Dialog>
           <DialogTrigger asChild>
-            <Button className="gap-2">
-              <Plus className="h-4 w-4" />
-              Upload Resume
+            <Button className="gap-2" disabled={isUploading}>
+              {isUploading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Plus className="h-4 w-4" />
+              )}
+              {isUploading ? "Analyzing..." : "Upload Resume"}
             </Button>
           </DialogTrigger>
           <DialogContent>
@@ -385,6 +420,9 @@ export default function DashboardPage() {
               <p className="text-sm text-muted-foreground">
                 Supported formats: PDF, DOC, DOCX, TXT (Max 5MB)
               </p>
+              <p className="text-xs text-muted-foreground">
+                Your resume will be analyzed for keywords and matched against job descriptions.
+              </p>
             </div>
           </DialogContent>
         </Dialog>
@@ -393,7 +431,7 @@ export default function DashboardPage() {
       {/* Stats Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {statsCards.map((stat) => (
-          <Card key={stat.title} className="border-border/50 overflow-hidden">
+          <Card key={stat.title} className="border-border/50 overflow-hidden hover:shadow-lg transition-shadow">
             <CardContent className="p-6">
               <div className="flex items-start justify-between">
                 <div>
@@ -410,18 +448,18 @@ export default function DashboardPage() {
         ))}
       </div>
 
-      {/* Tabs for different views */}
+      {/* Tabs */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
         <TabsList className="grid w-full max-w-md grid-cols-3">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="applications">Applications</TabsTrigger>
-          <TabsTrigger value="search">Job Search</TabsTrigger>
+          <TabsTrigger value="recommendations">Recommendations</TabsTrigger>
         </TabsList>
 
+        {/* Overview Tab */}
         <TabsContent value="overview" className="space-y-6">
-          {/* Main Content Grid */}
           <div className="grid lg:grid-cols-3 gap-6">
-            {/* Match Score */}
+            {/* Match Score Card */}
             <div className="lg:col-span-1">
               {latestAnalysis ? (
                 <MatchScoreCard
@@ -443,7 +481,7 @@ export default function DashboardPage() {
               )}
             </div>
 
-            {/* Keyword Suggestions */}
+            {/* Keyword Analysis */}
             <div className="lg:col-span-2">
               {latestAnalysis ? (
                 <Card>
@@ -453,20 +491,20 @@ export default function DashboardPage() {
                   <CardContent>
                     <div className="space-y-6">
                       <div>
-                        <h4 className="font-semibold text-green-600 mb-3">Present Keywords</h4>
+                        <h4 className="font-semibold text-green-600 mb-3">✅ Present Keywords</h4>
                         <div className="flex flex-wrap gap-2">
                           {latestAnalysis.keywords.present.map((kw) => (
-                            <Badge key={kw} variant="secondary" className="bg-green-100 text-green-700">
+                            <Badge key={kw} variant="secondary" className="bg-green-100 text-green-700 hover:bg-green-200">
                               {kw}
                             </Badge>
                           ))}
                         </div>
                       </div>
                       <div>
-                        <h4 className="font-semibold text-red-600 mb-3">Missing Keywords</h4>
+                        <h4 className="font-semibold text-red-600 mb-3">⚠️ Missing Keywords</h4>
                         <div className="space-y-3">
                           {latestAnalysis.keywords.missing.map((kw) => (
-                            <div key={kw.text} className="p-3 border rounded-lg">
+                            <div key={kw.text} className="p-3 border rounded-lg hover:shadow-md transition-shadow">
                               <div className="flex items-center gap-2 mb-1">
                                 <span className="font-medium">{kw.text}</span>
                                 <Badge variant="outline" className={kw.priority === "high" ? "border-red-500 text-red-500" : "border-amber-500 text-amber-500"}>
@@ -490,32 +528,57 @@ export default function DashboardPage() {
               )}
             </div>
           </div>
+
+          {/* Recent Activity */}
+          {applications.length > 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Recent Applications</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="space-y-3">
+                  {applications.slice(0, 3).map((app) => (
+                    <div key={app.id} className="flex items-center justify-between p-3 border rounded-lg">
+                      <div>
+                        <p className="font-medium">{app.title}</p>
+                        <p className="text-sm text-muted-foreground">{app.company}</p>
+                      </div>
+                      <Badge className={getStatusDetails(app.status).color}>
+                        {getStatusDetails(app.status).label}
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
         </TabsContent>
 
+        {/* Applications Tab */}
         <TabsContent value="applications" className="space-y-6">
-          {/* Applications List */}
           <Card>
             <CardHeader>
               <CardTitle>Job Applications History</CardTitle>
             </CardHeader>
             <CardContent>
               {applications.length === 0 ? (
-                <div className="text-center py-8">
+                <div className="text-center py-12">
                   <Briefcase className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
                   <p className="text-muted-foreground">No applications yet</p>
                   <p className="text-sm text-muted-foreground mt-2">
-                    Start searching and applying for jobs to track them here
+                    Check out job recommendations and start applying!
                   </p>
                 </div>
               ) : (
                 <div className="space-y-4">
                   {applications.map((app) => {
                     const statusDetails = getStatusDetails(app.status);
+                    const StatusIcon = statusDetails.icon;
                     return (
-                      <div key={app.id} className="p-4 border rounded-lg hover:shadow-md transition-shadow">
-                        <div className="flex items-start justify-between">
-                          <div className="flex-1">
-                            <div className="flex items-center gap-2 mb-2">
+                      <div key={app.id} className="p-4 border rounded-lg hover:shadow-md transition-all">
+                        <div className="flex items-start justify-between flex-wrap gap-4">
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-2 mb-2 flex-wrap">
                               <h3 className="font-semibold text-lg">{app.title}</h3>
                               {app.matchScore && (
                                 <Badge variant="outline" className="bg-blue-50">
@@ -546,30 +609,40 @@ export default function DashboardPage() {
                             {app.notes && (
                               <p className="text-sm text-muted-foreground mb-3">{app.notes}</p>
                             )}
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <Badge className={statusDetails.color}>
-                                <statusDetails.icon className="h-3 w-3 mr-1" />
+                                <StatusIcon className="h-3 w-3 mr-1" />
                                 {statusDetails.label}
                               </Badge>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                asChild
+                                className="gap-1"
+                              >
+                                <a href={app.jobUrl} target="_blank" rel="noopener noreferrer">
+                                  View Job <ExternalLink className="h-3 w-3" />
+                                </a>
+                              </Button>
                             </div>
                           </div>
                           <div className="flex gap-2">
                             <select
                               value={app.status}
                               onChange={(e) => updateApplicationStatus(app.id, e.target.value as any)}
-                              className="text-sm border rounded-md px-2 py-1"
+                              className="text-sm border rounded-md px-2 py-1 bg-background"
                             >
-                              <option value="applied">Applied</option>
-                              <option value="interviewing">Interviewing</option>
-                              <option value="offered">Offered</option>
-                              <option value="accepted">Accepted</option>
-                              <option value="rejected">Rejected</option>
+                              <option value="applied">📝 Applied</option>
+                              <option value="interviewing">🎯 Interviewing</option>
+                              <option value="offered">💼 Offered</option>
+                              <option value="accepted">✅ Accepted</option>
+                              <option value="rejected">❌ Rejected</option>
                             </select>
                             <Button
                               variant="ghost"
                               size="icon"
                               onClick={() => deleteApplication(app.id)}
-                              className="text-red-500 hover:text-red-700"
+                              className="text-red-500 hover:text-red-700 hover:bg-red-50"
                             >
                               <Trash2 className="h-4 w-4" />
                             </Button>
@@ -584,137 +657,97 @@ export default function DashboardPage() {
           </Card>
         </TabsContent>
 
-        <TabsContent value="search" className="space-y-6">
-          {/* Job Search */}
+        {/* Recommendations Tab */}
+        <TabsContent value="recommendations" className="space-y-6">
           <Card>
             <CardHeader>
-              <CardTitle>Search for Jobs</CardTitle>
+              <CardTitle>Recommended Jobs For You</CardTitle>
+              <p className="text-sm text-muted-foreground mt-1">
+                Based on your resume and skills
+              </p>
             </CardHeader>
             <CardContent>
-              <div className="flex gap-4 mb-6">
-                <div className="flex-1">
-                  <Input
-                    placeholder="Job title, keywords, or company"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    onKeyPress={(e) => e.key === 'Enter' && handleSearch()}
-                  />
-                </div>
-                <div className="w-48">
-                  <Input
-                    placeholder="Location"
-                    value={searchLocation}
-                    onChange={(e) => setSearchLocation(e.target.value)}
-                    onKeyPress={(e) => e.key === 'Enter' && handleSearch()}
-                  />
-                </div>
-                <Button onClick={handleSearch} disabled={isSearching}>
-                  {isSearching ? (
-                    <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white" />
-                  ) : (
-                    <>
-                      <Search className="h-4 w-4 mr-2" />
-                      Search
-                    </>
-                  )}
-                </Button>
-              </div>
-
-              {/* Search Results */}
-              {searchResults.length > 0 && (
-                <div className="space-y-4">
-                  <h3 className="font-semibold">Search Results</h3>
-                  {searchResults.map((job) => (
-                    <div key={job.id} className="p-4 border rounded-lg hover:shadow-md transition-shadow">
-                      <div className="flex items-start justify-between">
-                        <div className="flex-1">
-                          <h4 className="font-semibold text-lg mb-2">{job.title}</h4>
-                          <div className="flex flex-wrap gap-4 text-sm text-muted-foreground mb-3">
-                            <span className="flex items-center gap-1">
-                              <Building className="h-4 w-4" />
-                              {job.company}
-                            </span>
-                            <span className="flex items-center gap-1">
-                              <MapPin className="h-4 w-4" />
-                              {job.location}
-                            </span>
-                            {job.salary && (
-                              <span className="flex items-center gap-1">
-                                <DollarSign className="h-4 w-4" />
-                                {job.salary}
-                              </span>
-                            )}
-                            <Badge variant="outline" className="bg-blue-50">
-                              Match: {job.matchScore}%
-                            </Badge>
-                          </div>
-                          <p className="text-sm text-muted-foreground line-clamp-2">{job.description}</p>
+              <div className="space-y-4">
+                {recommendedJobs.map((job, index) => (
+                  <div key={index} className="p-4 border rounded-lg hover:shadow-lg transition-all">
+                    <div className="flex items-start justify-between flex-wrap gap-4">
+                      <div className="flex-1">
+                        <div className="flex items-center gap-2 mb-2 flex-wrap">
+                          <h3 className="font-semibold text-lg">{job.title}</h3>
+                          <Badge className="bg-emerald-100 text-emerald-700">
+                            {job.matchScore}% Match
+                          </Badge>
                         </div>
-                        <Button
-                          onClick={() => {
-                            setSelectedJob(job);
-                            setIsApplyDialogOpen(true);
-                          }}
-                        >
-                          Apply Now
-                        </Button>
+                        <div className="flex flex-wrap gap-4 text-sm text-muted-foreground mb-3">
+                          <span className="flex items-center gap-1">
+                            <Building className="h-4 w-4" />
+                            {job.company}
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <MapPin className="h-4 w-4" />
+                            {job.location}
+                          </span>
+                          {job.salary && (
+                            <span className="flex items-center gap-1">
+                              <DollarSign className="h-4 w-4" />
+                              {job.salary}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex gap-2">
+                          <Button
+                            onClick={() => handleExternalApply({
+                              title: job.title,
+                              company: job.company,
+                              location: job.location,
+                              url: job.url,
+                              matchScore: job.matchScore
+                            })}
+                          >
+                            Apply Now
+                          </Button>
+                          <Button variant="outline" asChild>
+                            <a href={job.url} target="_blank" rel="noopener noreferrer">
+                              View Details <ExternalLink className="h-4 w-4 ml-2" />
+                            </a>
+                          </Button>
+                        </div>
                       </div>
                     </div>
-                  ))}
-                </div>
-              )}
-
-              {/* Search History */}
-              {searchHistory.length > 0 && (
-                <div className="mt-8">
-                  <h3 className="font-semibold mb-4">Recent Searches</h3>
-                  <div className="space-y-2">
-                    {searchHistory.slice(0, 5).map((search) => (
-                      <div
-                        key={search.id}
-                        className="p-3 border rounded-lg cursor-pointer hover:bg-muted transition-colors"
-                        onClick={() => {
-                          setSearchQuery(search.query);
-                          setSearchLocation(search.location);
-                          handleSearch();
-                        }}
-                      >
-                        <div className="flex items-center justify-between">
-                          <div>
-                            <p className="font-medium">{search.query}</p>
-                            <p className="text-sm text-muted-foreground">{search.location || "Any location"}</p>
-                          </div>
-                          <p className="text-xs text-muted-foreground">{formatDate(search.timestamp)}</p>
-                        </div>
-                      </div>
-                    ))}
                   </div>
-                </div>
-              )}
+                ))}
+              </div>
             </CardContent>
           </Card>
         </TabsContent>
       </Tabs>
 
+      {/* Application Confirmation Dialog */}
+      <ApplicationConfirmationDialog
+        isOpen={isConfirmationOpen}
+        onClose={() => setIsConfirmationOpen(false)}
+        onConfirm={handleConfirmation}
+        jobTitle={pendingJob?.title || ""}
+        companyName={pendingJob?.company || ""}
+      />
+
       {/* Apply Job Dialog */}
       <Dialog open={isApplyDialogOpen} onOpenChange={setIsApplyDialogOpen}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent>
           <DialogHeader>
-            <DialogTitle>Apply for {selectedJob?.title}</DialogTitle>
+            <DialogTitle>Track Your Application</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
             <div className="p-4 bg-muted rounded-lg">
-              <p className="font-medium">{selectedJob?.company}</p>
-              <p className="text-sm text-muted-foreground">{selectedJob?.location}</p>
-              {selectedJob?.salary && (
-                <p className="text-sm font-medium mt-2">{selectedJob.salary}</p>
-              )}
+              <p className="font-medium">{pendingJob?.title}</p>
+              <p className="text-sm text-muted-foreground">{pendingJob?.company}</p>
+              <p className="text-sm text-muted-foreground">{pendingJob?.location}</p>
             </div>
             
             <div>
-              <Label>Application Notes</Label>
+              <Label>Application Notes (Optional)</Label>
               <Textarea
-                placeholder="Add any notes about this application..."
+                placeholder="Add notes about this application (contact person, application ID, follow-up date, etc.)"
                 value={applicationNotes}
                 onChange={(e) => setApplicationNotes(e.target.value)}
                 className="mt-2"
@@ -724,7 +757,7 @@ export default function DashboardPage() {
             
             {latestAnalysis && (
               <div className="p-3 bg-blue-50 rounded-lg">
-                <p className="text-sm font-medium text-blue-900">Using Resume: {latestAnalysis.fileName}</p>
+                <p className="text-sm font-medium text-blue-900">📄 Using Resume: {latestAnalysis.fileName}</p>
                 <p className="text-xs text-blue-700 mt-1">Match Score: {latestAnalysis.matchScore}%</p>
               </div>
             )}
@@ -733,8 +766,8 @@ export default function DashboardPage() {
               <Button variant="outline" onClick={() => setIsApplyDialogOpen(false)}>
                 Cancel
               </Button>
-              <Button onClick={handleApplyJob}>
-                Submit Application
+              <Button onClick={handleSubmitApplication}>
+                Save Application
               </Button>
             </div>
           </div>
